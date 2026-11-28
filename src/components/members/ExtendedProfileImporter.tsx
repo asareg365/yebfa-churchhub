@@ -44,6 +44,8 @@ interface ExtendedProfileImporterProps {
   churchId: string;
   members: any[];
   departments?: string[];
+  isCatholic?: boolean;
+  activeSocieties?: string[];
 }
 
 type ImportStep = 'upload' | 'preview' | 'processing' | 'results';
@@ -155,11 +157,23 @@ const HEADER_MAP: Record<string, string> = {
   'baptismdate': 'baptismDate',
   'confirmed': 'confirmed',
   'confirmationplace': 'confirmationPlace',
-  'confirmationdate': 'confirmationDate'
+  'confirmationdate': 'confirmationDate',
+  'society': 'societies',
+  'societies': 'societies'
 };
 
-export function ExtendedProfileImporter({ churchId, members, departments = DEPARTMENTS }: ExtendedProfileImporterProps) {
+export function ExtendedProfileImporter({
+  churchId,
+  members,
+  departments = DEPARTMENTS,
+  isCatholic = false,
+  activeSocieties = []
+}: ExtendedProfileImporterProps) {
   const departmentOptions = Array.from(new Set([...DEPARTMENTS, ...departments]));
+  const normalizedSocietyOptions = useMemo(
+    () => new Map(activeSocieties.map(name => [name.trim().toLowerCase(), name.trim()])),
+    [activeSocieties]
+  );
   const [isOpen, setIsOpen] = useState(false);
   const [step, setStep] = useState<ImportStep>('upload');
   const [importMode, setImportMode] = useState<ImportMode>('update');
@@ -207,7 +221,12 @@ export function ExtendedProfileImporter({ churchId, members, departments = DEPAR
       ? ["ID_FROM_DASHBOARD", "0240000000", "John", "Kofi", "Doe", "Male", "15/05/1990", "Accra", "Married", "Bachelor's Degree", "Music", "Active", "01/01/2023", "Yes", "20/12/2010", "Yes", "Grace Sanctuary", "10/11/2015"]
       : ["", "0241234567", "Sarah", "Ama", "Mensah", "Female", "12/03/1995", "Kumasi", "Single", "Diploma", "Youth", "Active", "15/02/2024", "No", "", "No", "", ""];
     
-    const csvContent = [headers.join(","), sampleRow.join(",")].join("\n");
+      if (isCatholic) {
+        headers.push("societies (semicolon separated)");
+        sampleRow.push(importMode === "update" ? activeSocieties.slice(0, 2).join("; ") : "");
+      }
+
+      const csvContent = [headers.join(","), sampleRow.join(",")].join("\n");
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -295,6 +314,30 @@ export function ExtendedProfileImporter({ churchId, members, departments = DEPAR
         } else updates.push("Dept");
       }
 
+      if (isCatholic && row.societies?.trim()) {
+        const requestedSocieties = row.societies.split(';').map(name => name.trim());
+        const normalizedRequested = requestedSocieties.map(name => name.toLowerCase());
+        const unknownSocieties = requestedSocieties.filter(
+          name => !normalizedSocietyOptions.has(name.toLowerCase())
+        );
+        const hasEmptyOrDuplicate = requestedSocieties.some(name => !name) ||
+          new Set(normalizedRequested).size !== normalizedRequested.length;
+
+        if (hasEmptyOrDuplicate) {
+          errors.push("Societies contain empty or duplicate entries. Separate names with semicolons.");
+          status = 'invalid';
+        }
+
+        if (unknownSocieties.length > 0) {
+          errors.push(`Unknown or inactive societies: ${unknownSocieties.join(', ')}`);
+          status = 'invalid';
+        }
+
+        if (!hasEmptyOrDuplicate && unknownSocieties.length === 0) {
+          updates.push("Societies");
+        }
+      }
+
       if (row.gender) {
         if (!['male', 'female'].includes(row.gender.toLowerCase())) {
           errors.push("Gender must be Male or Female");
@@ -326,7 +369,7 @@ export function ExtendedProfileImporter({ churchId, members, departments = DEPAR
     });
 
     setValidationResults(results);
-  }, [members, importMode]);
+  }, [members, importMode, isCatholic, normalizedSocietyOptions]);
 
   useEffect(() => {
     if (rawRows.length > 0) {
@@ -402,6 +445,17 @@ export function ExtendedProfileImporter({ churchId, members, departments = DEPAR
         if (data.department) {
           const resolvedDept = departmentOptions.find(d => d.toLowerCase() === data.department.toLowerCase());
           if (resolvedDept) updateObj.department = resolvedDept;
+        }
+
+        if (isCatholic) {
+          if (data.societies?.trim()) {
+            updateObj.societies = data.societies
+              .split(';')
+              .map(name => normalizedSocietyOptions.get(name.trim().toLowerCase()))
+              .filter((name): name is string => Boolean(name));
+          } else if (importMode === 'create') {
+            updateObj.societies = [];
+          }
         }
 
         if (data.membershipStatus) {

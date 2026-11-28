@@ -115,6 +115,37 @@ export default function MembersPage() {
   const extendedEnabled = currentChurch?.settings?.extendedProfile?.enabled ?? false;
   const departmentOptions = Array.from(new Set([...DEPARTMENTS, ...(currentChurch?.settings?.departments || [])]));
 
+  const isCatholic =
+    (currentChurch?.denomination || currentChurch?.settings?.denomination || "")
+      .toLowerCase()
+      .trim() === "catholic";
+
+  const societiesRef = useMemo(
+    () => currentChurch?.id && isCatholic
+      ? query(
+          collection(db, "churches", currentChurch.id, "societies"),
+          where("active", "==", true)
+        )
+      : null,
+    [db, currentChurch?.id, isCatholic]
+  );
+
+  const { data: societyRecords } = useCollection(societiesRef);
+
+  const activeSocietyNames = Array.from(
+    new Set((societyRecords || [])
+      .filter((society: any) => society.active === true)
+      .map((society: any) => society.name)
+      .filter(Boolean))
+  ).sort((a, b) => a.localeCompare(b));
+
+  const editSocietyOptions = Array.from(
+    new Set([
+      ...activeSocietyNames,
+      ...((editingMember?.societies || []).filter(Boolean))
+    ])
+  ).sort((a, b) => a.localeCompare(b));
+
   const [newMember, setNewMember] = useState<any>({
     name: "",
     department: "Music",
@@ -266,7 +297,13 @@ export default function MembersPage() {
         </div>
         <div className="flex gap-2 w-full md:w-auto">
           {currentChurch?.id && (
-             <ExtendedProfileImporter churchId={currentChurch.id} members={members || []} departments={departmentOptions} />
+             <ExtendedProfileImporter
+              churchId={currentChurch.id}
+              members={members || []}
+              departments={departmentOptions}
+              isCatholic={isCatholic}
+              activeSocieties={activeSocietyNames}
+            />
           )}
 
           <Dialog open={isAddDialogOpen} onOpenChange={setIsAddDialogOpen}>
@@ -382,6 +419,31 @@ export default function MembersPage() {
                         )}
                       </div>
                     </>
+                  )}
+
+                  {isCatholic && activeSocietyNames.length > 0 && (
+                    <div className="space-y-3 rounded-lg border p-4">
+                      <Label>Catholic Societies</Label>
+                      <p className="text-xs text-muted-foreground">Select all societies this member belongs to.</p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {activeSocietyNames.map((name) => (
+                          <label key={name} className="flex items-center gap-2 text-sm cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={(newMember.societies || []).includes(name)}
+                              onChange={(e) => setNewMember((current: any) => ({
+                                ...current,
+                                societies: e.target.checked
+                                  ? [...(current.societies || []).filter((item: string) => item !== name), name]
+                                  : (current.societies || []).filter((item: string) => item !== name)
+                              }))}
+                              className="h-4 w-4 rounded border-input"
+                            />
+                            {name}
+                          </label>
+                        ))}
+                      </div>
+                    </div>
                   )}
 
                   <div className="grid grid-cols-2 gap-4">
@@ -614,6 +676,31 @@ export default function MembersPage() {
                       )}
                     </div>
                   </>
+                )}
+
+                {isCatholic && editSocietyOptions.length > 0 && (
+                  <div className="space-y-3 rounded-lg border p-4">
+                    <Label>Catholic Societies</Label>
+                    <p className="text-xs text-muted-foreground">Select all societies this member belongs to. Previously assigned inactive societies are retained.</p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {editSocietyOptions.map((name) => (
+                        <label key={name} className="flex items-center gap-2 text-sm cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={(editingMember.societies || []).includes(name)}
+                            onChange={(e) => setEditingMember((current: any) => ({
+                              ...current,
+                              societies: e.target.checked
+                                ? [...(current.societies || []).filter((item: string) => item !== name), name]
+                                : (current.societies || []).filter((item: string) => item !== name)
+                            }))}
+                            className="h-4 w-4 rounded border-input"
+                          />
+                          {name}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
                 )}
 
                 <div className="grid grid-cols-2 gap-4">

@@ -123,7 +123,37 @@ export function TenantProvider({
     loading: churchLoading,
   } = useCollection(churchQuery);
 
-  const currentChurch = churches?.[0] || null;
+  const selectedChurch = churches?.[0] || null;
+
+  // Deleted ministries must never become the active tenant.
+  const currentChurch =
+    selectedChurch?.deletionStatus === "DELETED"
+      ? null
+      : selectedChurch;
+
+  // Clear a Super Admin selection only after Firestore confirms
+  // that the selected ministry is actually marked as deleted.
+  useEffect(() => {
+    if (
+      isSuperAdmin &&
+      selectedTenantSlug &&
+      db &&
+      !churchLoading &&
+      selectedChurch?.slug?.toLowerCase().trim() ===
+        selectedTenantSlug.toLowerCase().trim() &&
+      selectedChurch?.deletionStatus === "DELETED"
+    ) {
+      localStorage.removeItem("global_admin_selected_tenant");
+      setSelectedTenantSlug(null);
+    }
+  }, [
+    isSuperAdmin,
+    selectedTenantSlug,
+    selectedChurch?.slug,
+    selectedChurch?.deletionStatus,
+    churchLoading,
+    db,
+  ]);
 
   return (
     <TenantContext.Provider

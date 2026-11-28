@@ -38,8 +38,8 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
-import { useUser, useFirestore, useAuth } from "@/firebase";
-import { doc, updateDoc, arrayUnion, arrayRemove } from "firebase/firestore";
+import { useUser, useFirestore, useAuth, useCollection } from "@/firebase";
+import { doc, updateDoc, arrayUnion, arrayRemove, collection, query, addDoc, serverTimestamp, writeBatch } from "firebase/firestore";
 import { updatePassword } from "firebase/auth";
 import { useToast } from "@/hooks/use-toast";
 import { FirestorePermissionError } from "@/firebase/errors";
@@ -78,11 +78,18 @@ export default function SettingsPage() {
   const searchParams = useSearchParams();
   const isForced = searchParams.get("force") === "true";
 
+  const societiesQuery = useMemo(
+    () => currentChurch?.id ? query(collection(db, "churches", currentChurch.id, "societies")) : null,
+    [db, currentChurch?.id]
+  );
+  const { data: societies, loading: societiesLoading } = useCollection(societiesQuery);
+
   const [isSaving, setIsSaving] = useState(false);
   const [isChangingPassword, setIsChangingPassword] = useState(false);
   const [activeTab, setActiveTab] = useState(isForced ? "security" : "general");
   const [newAdminEmail, setNewAdminEmail] = useState("");
   const [newDepartment, setNewDepartment] = useState("");
+  const [newSocietyName, setNewSocietyName] = useState("");
 
   const [settings, setSettings] = useState({
     name: "",
@@ -203,8 +210,143 @@ export default function SettingsPage() {
 
   const canManageDepartments = !!isSuperAdmin || (currentChurch?.adminEmail || "").toLowerCase() === (user?.email || "").toLowerCase();
 
+  const isCatholic = (settings.denomination || "").toLowerCase() === "catholic";
+  const currentUserEmail = (user?.email || "").toLowerCase().trim();
+  const canManageSocieties = !!isSuperAdmin || (
+    !!currentUserEmail && (
+      (currentChurch?.adminEmail || "").toLowerCase().trim() === currentUserEmail ||
+      (currentChurch?.adminEmails || []).some((email: string) => email.toLowerCase().trim() === currentUserEmail)
+    )
+  );
+
+  const handleAddSociety = async () => {
+    const name = newSocietyName.trim().replace(/\s+/g, " ");
+    if (!currentChurch?.id || !db || !canManageSocieties || !name) return;
+
+    if (societies.some((society: any) => society.name?.toLowerCase() === name.toLowerCase())) {
+      toast({ title: "Society already exists", variant: "destructive" });
+      return;
+    }
+
+    try {
+      await addDoc(collection(db, "churches", currentChurch.id, "societies"), {
+        name,
+        active: true,
+        createdAt: serverTimestamp(),
+        createdBy: user?.uid || null,
+        updatedAt: serverTimestamp(),
+        updatedBy: user?.uid || null
+      });
+      setNewSocietyName("");
+      toast({ title: "Society added", description: name });
+    } catch (error) {
+      toast({ title: "Could not add society", description: "Check your church administrator permissions.", variant: "destructive" });
+    }
+  };
+
+  const handleRenameSociety = async (society: any) => {
+    if (!currentChurch?.id || !db || !canManageSocieties) return;
+    const proposedName = window.prompt("Enter the new society name:", society.name || "");
+    if (proposedName === null) return;
+    const name = proposedName.trim().replace(/\s+/g, " ");
+    if (!name) {
+      toast({ title: "Society name is required", variant: "destructive" });
+      return;
+    }
+    if (societies.some((item: any) => item.id !== society.id && item.name?.toLowerCase() === name.toLowerCase())) {
+      toast({ title: "Society already exists", variant: "destructive" });
+      return;
+    }
+
+    try {
+      await updateDoc(doc(db, "churches", currentChurch.id, "societies", society.id), {
+        name,
+        updatedAt: serverTimestamp(),
+        updatedBy: user?.uid || null
+      });
+      toast({ title: "Society renamed", description: name });
+    } catch (error) {
+      toast({ title: "Could not rename society", variant: "destructive" });
+    }
+  };
+
+  const handleToggleSociety = async (society: any) => {
+    if (!currentChurch?.id || !db || !canManageSocieties) return;
+    try {
+      await updateDoc(doc(db, "churches", currentChurch.id, "societies", society.id), {
+        active: society.active !== true,
+        updatedAt: serverTimestamp(),
+        updatedBy: user?.uid || null
+      });
+      toast({ title: society.active === true ? "Society deactivated" : "Society activated" });
+    } catch (error) {
+      toast({ title: "Could not update society status", variant: "destructive" });
+    }
+  };
+
+  const handleRestoreDefaultSocieties = async () => {
+    if (!currentChurch?.id || !db || !canManageSocieties || societiesLoading) return;
+
+    const defaults = [
+      "Knights of Columbus",
+      "Catholic Women Association",
+      "Catholic Youth Organization",
+      "Sacred Heart of Jesus",
+      "St. Vincent de Paul",
+      "Legion of Mary",
+      "Charismatic Renewal",
+      "Christian Mothers"
+    ];
+
+    try {
+      const existingNames = new Set(
+        societies.map((society: any) => (society.name || "").toLowerCase().trim())
+      );
+
+      const missing = defaults.filter(
+        name => !existingNames.has(name.toLowerCase())
+      );
+
+      if (missing.length === 0) {
+        toast({ title: "Default societies already exist", description: "No duplicate societies were created." });
+        return;
+      }
+
+      const batch = writeBatch(db);
+
+      for (const name of missing) {
+        const documentId = "default-" + name
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-|-$/g, "");
+
+        batch.set(doc(db, "churches", currentChurch.id, "societies", documentId), {
+          name,
+          active: true,
+          createdAt: serverTimestamp(),
+          createdBy: user?.uid || null,
+          updatedAt: serverTimestamp(),
+          updatedBy: user?.uid || null
+        }, { merge: true });
+      }
+
+      await batch.commit();
+
+      toast({
+        title: "Default societies restored",
+        description: missing.length + " missing societies added. Existing records were left unchanged."
+      });
+    } catch (error) {
+      toast({
+        title: "Could not restore societies",
+        description: "Check your church administrator permissions.",
+        variant: "destructive"
+      });
+    }
+  };
+
   const handleAddDepartment = () => {
-    const name = newDepartment.trim().replace(/\\s+/g, " ");
+    const name = newDepartment.trim().replace(/\s+/g, " ");
     if (!canManageDepartments) {
       toast({ title: "Permission denied", description: "Only the Super Admin or church owner can add departments.", variant: "destructive" });
       return;
@@ -311,6 +453,7 @@ export default function SettingsPage() {
           <TabsTrigger value="general" className="rounded-xl px-6" disabled={isForced}>General</TabsTrigger>
           <TabsTrigger value="team" className="rounded-xl px-6" disabled={isForced}>Team</TabsTrigger>
           <TabsTrigger value="departments" className="rounded-xl px-6" disabled={isForced}>Departments</TabsTrigger>
+          {isCatholic && <TabsTrigger value="societies" className="rounded-xl px-6" disabled={isForced}>Societies</TabsTrigger>}
           <TabsTrigger value="extended-profile" className="rounded-xl px-6" disabled={isForced}>Extended Profile</TabsTrigger>
           <TabsTrigger value="automation" className="rounded-xl px-6" disabled={isForced}>Automation</TabsTrigger>
           <TabsTrigger value="display" className="rounded-xl px-6" disabled={isForced}>Display</TabsTrigger>
@@ -349,6 +492,105 @@ export default function SettingsPage() {
             </CardContent>
           </Card>
         </TabsContent>
+
+        {isCatholic && (
+          <TabsContent value="societies" className="animate-in fade-in-50 duration-500 space-y-6">
+            <Card className="glass border-border shadow-xl">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2"><Users className="w-5 h-5 text-primary" /> Catholic Societies Management</CardTitle>
+                <CardDescription>
+                  Manage the societies available to members of {currentChurch?.name || "this church"}.
+                  These records belong only to this church and are saved immediately.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-5">
+                {canManageSocieties ? (
+                  <>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <div className="flex-1 space-y-2">
+                        <Label htmlFor="new-society">New society name</Label>
+                        <Input
+                          id="new-society"
+                          value={newSocietyName}
+                          onChange={(e) => setNewSocietyName(e.target.value)}
+                          placeholder="e.g. St. Theresa of the Child Jesus"
+                          maxLength={80}
+                          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); handleAddSociety(); } }}
+                        />
+                      </div>
+                      <Button type="button" className="sm:mt-8" onClick={handleAddSociety} disabled={!newSocietyName.trim()}>
+                        <Plus className="w-4 h-4 mr-2" /> Add Society
+                      </Button>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                      <div>
+                        <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                          Church societies ({societies.length})
+                        </Label>
+                        <p className="text-xs text-muted-foreground mt-1">
+                          Active societies are available for member registration and bulk uploads. Deactivated societies remain attached to existing members.
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={handleRestoreDefaultSocieties}
+                        disabled={societiesLoading}
+                      >
+                        Restore Default Societies
+                      </Button>
+                    </div>
+
+                    {societiesLoading ? (
+                      <div className="flex items-center justify-center py-8">
+                        <Loader2 className="w-6 h-6 animate-spin text-primary" />
+                      </div>
+                    ) : societies.length === 0 ? (
+                      <p className="text-sm text-muted-foreground border rounded-xl p-5 text-center">
+                        No societies have been added yet. Add one above or restore the eight default Catholic societies.
+                      </p>
+                    ) : (
+                      <div className="space-y-2">
+                        {[...societies].sort((a: any, b: any) => (a.name || "").localeCompare(b.name || "")).map((society: any) => (
+                          <div key={society.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-border bg-muted/10 p-3">
+                            <div className="min-w-0 flex items-center gap-3">
+                              <div className="min-w-0">
+                                <p className="font-medium text-sm break-words">{society.name}</p>
+                                <Badge variant={society.active === true ? "secondary" : "outline"} className="mt-1 text-[10px]">
+                                  {society.active === true ? "Active" : "Inactive"}
+                                </Badge>
+                              </div>
+                            </div>
+                            <div className="flex items-center justify-between sm:justify-end gap-4">
+                              <div className="flex items-center gap-2">
+                                <Label htmlFor={`society-active-${society.id}`} className="text-xs text-muted-foreground">
+                                  {society.active === true ? "Enabled" : "Disabled"}
+                                </Label>
+                                <Switch
+                                  id={`society-active-${society.id}`}
+                                  checked={society.active === true}
+                                  onCheckedChange={() => handleToggleSociety(society)}
+                                />
+                              </div>
+                              <Button type="button" variant="outline" size="sm" onClick={() => handleRenameSociety(society)}>
+                                Rename
+                              </Button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <p className="text-sm text-muted-foreground">
+                    You can view this church's societies, but only the church owner, authorised church administrators, or a Super Admin can manage them.
+                  </p>
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
+        )}
 
         <TabsContent value="general" className="animate-in fade-in-50 duration-500 space-y-6">
           <Card className="glass border-border shadow-xl">

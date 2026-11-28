@@ -8,10 +8,15 @@ service cloud.firestore {
       return request.auth != null;
     }
     
+    function requestEmail() {
+      return isAuthenticated()
+        ? request.auth.token.get('email', '').lower()
+        : '';
+    }
+
     function isSuperAdmin() {
-      return isAuthenticated() && 
-        (request.auth.token.email.lower() == "asareg365@gmail.com" || 
-         request.auth.token.email.lower() == "frankyeb@gmail.com");
+      return requestEmail() == "asareg365@gmail.com" ||
+        requestEmail() == "frankyeb@gmail.com";
     }
     
     function getChurch(churchId) {
@@ -20,9 +25,14 @@ service cloud.firestore {
     
     function isChurchAdmin(churchId) {
       return isAuthenticated() && (
-        (exists(/databases/$(database)/documents/churches/$(churchId)) && 
-         request.auth.token.email.lower() in get(/databases/$(database)/documents/churches/$(churchId)).data.adminEmails) || 
-        isSuperAdmin()
+        isSuperAdmin() ||
+        (requestEmail() != '' &&
+          exists(/databases/$(database)/documents/churches/$(churchId)) && (
+            requestEmail() ==
+              get(/databases/$(database)/documents/churches/$(churchId)).data.get('adminEmail', '').lower() ||
+            requestEmail() in
+              get(/databases/$(database)/documents/churches/$(churchId)).data.get('adminEmails', [])
+          ))
       );
     }
 
@@ -32,13 +42,20 @@ service cloud.firestore {
       allow get, list: if true;
       
       // Writing restricted to authorized admins or super admins
-      allow update: if isAuthenticated() && (request.auth.token.email.lower() in resource.data.adminEmails || isSuperAdmin());
+      allow update: if isChurchAdmin(churchId);
       allow delete: if isSuperAdmin();
       
       // Allow creation for new ministry onboarding
       allow create: if isAuthenticated();
       
-      // All subcollections within a church
+      // Catholic societies: public can read active records only.
+      // Church admins and super admins can read all and manage records.
+      match /societies/{societyId} {
+        allow read: if resource.data.active == true || isChurchAdmin(churchId);
+        allow write: if isChurchAdmin(churchId);
+      }
+
+      // All other subcollections within a church
       match /{allSubcollections=**} {
         allow read, write: if isChurchAdmin(churchId);
       }

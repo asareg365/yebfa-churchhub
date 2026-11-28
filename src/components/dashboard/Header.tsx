@@ -55,15 +55,42 @@ export function Header() {
     if (isSuperAdmin && db) {
       getDocs(query(collection(db, "churches"), orderBy("name", "asc")))
         .then(snap => {
-          setAllChurches(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+          setAllChurches(snap.docs.map(d => ({ id: d.id, ...d.data() } as any)).filter((c: any) => c.deletionStatus !== "DELETED"));
         });
     }
   }, [isSuperAdmin, db]);
 
-  const handleSwitchTenant = (slug: string) => {
-    localStorage.setItem('global_admin_selected_tenant', slug);
-    toast({ title: "Switched Ministry", description: `Accessing ${slug}` });
-    window.location.reload();
+  const handleSwitchTenant = async (slug: string) => {
+    if (!db) return;
+
+    try {
+      const result = await getDocs(query(
+        collection(db, "churches"),
+        where("slug", "==", slug),
+        limit(1)
+      ));
+
+      if (result.empty || result.docs[0].data().deletionStatus === "DELETED") {
+        localStorage.removeItem("global_admin_selected_tenant");
+        toast({
+          title: "Ministry unavailable",
+          description: "This ministry has been deleted and cannot be accessed.",
+          variant: "destructive"
+        });
+        window.location.reload();
+        return;
+      }
+
+      localStorage.setItem("global_admin_selected_tenant", slug);
+      toast({ title: "Switched Ministry", description: "Accessing " + slug });
+      window.location.reload();
+    } catch (error) {
+      toast({
+        title: "Switch failed",
+        description: "The ministry status could not be verified. Please try again.",
+        variant: "destructive"
+      });
+    }
   };
 
   const notificationsQuery = useMemo(() => {

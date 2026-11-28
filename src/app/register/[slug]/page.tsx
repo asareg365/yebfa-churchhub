@@ -61,6 +61,7 @@ export default function PublicRegistrationPage() {
   const captureInputRef = useRef<HTMLInputElement>(null);
 
   const [church, setChurch] = useState<any>(null);
+  const [activeSocieties, setActiveSocieties] = useState<string[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
@@ -85,6 +86,11 @@ export default function PublicRegistrationPage() {
   const extendedEnabled = church?.settings?.extendedProfile?.enabled && church?.settings?.extendedProfile?.showInRegistration;
   const departmentOptions = Array.from(new Set([...DEPARTMENTS, ...(church?.settings?.departments || [])]));
 
+  const isCatholic =
+    (church?.denomination || church?.settings?.denomination || "")
+      .toLowerCase()
+      .trim() === "catholic";
+
   useEffect(() => {
     async function fetchChurch() {
       try {
@@ -97,6 +103,47 @@ export default function PublicRegistrationPage() {
     }
     if (slug) fetchChurch();
   }, [slug, db]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function fetchActiveSocieties() {
+      if (!church?.id || !isCatholic) {
+        setActiveSocieties([]);
+        return;
+      }
+
+      try {
+        const societiesQuery = query(
+          collection(db, "churches", church.id, "societies"),
+          where("active", "==", true)
+        );
+        const snap = await getDocs(societiesQuery);
+
+        if (!cancelled) {
+          const names = snap.docs
+            .map((doc) => doc.data().name)
+            .filter(
+              (name: unknown): name is string =>
+                typeof name === "string" && name.trim().length > 0
+            );
+
+          setActiveSocieties(
+            Array.from(new Set(names)).sort((a, b) => a.localeCompare(b))
+          );
+        }
+      } catch (error) {
+        console.error("Failed to load active Catholic societies:", error);
+        if (!cancelled) setActiveSocieties([]);
+      }
+    }
+
+    fetchActiveSocieties();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [db, church?.id, isCatholic]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -149,8 +196,41 @@ export default function PublicRegistrationPage() {
         return;
       }
 
+      let allowedSocieties: string[] = [];
+      if (isCatholic) {
+        const activeSnapshot = await getDocs(query(
+          collection(db, "churches", church.id, "societies"),
+          where("active", "==", true)
+        ));
+        allowedSocieties = activeSnapshot.docs
+          .map((doc) => doc.data().name)
+          .filter((name): name is string => typeof name === "string" && name.trim().length > 0);
+      }
+
+      const requestedSocieties: string[] = isCatholic
+        ? Array.from(new Set(
+            (formData.societies || []).filter((name: unknown): name is string => typeof name === "string")
+          ))
+        : [];
+      const selectedSocieties = requestedSocieties.filter((name) => allowedSocieties.includes(name));
+
+      if (selectedSocieties.length !== requestedSocieties.length) {
+        setActiveSocieties(allowedSocieties);
+        setFormData((current: any) => ({
+          ...current,
+          societies: (current.societies || []).filter((name: string) => allowedSocieties.includes(name))
+        }));
+        toast({
+          title: "Society selection changed",
+          description: "One or more selected societies are no longer active. Please review your selection and submit again.",
+          variant: "destructive"
+        });
+        return;
+      }
+
       await addDoc(membersRef, {
         ...formData,
+        societies: selectedSocieties,
         name: finalName,
         profileStatus: calculateProfileStatus(formData.extendedProfile),
         birthdayKey: calculateBirthdayKey(formData.dateOfBirth),
@@ -271,6 +351,32 @@ export default function PublicRegistrationPage() {
               )}
 
               <div className="space-y-2"><Label>Church Department</Label><Select value={formData.department} onValueChange={v => setFormData({...formData, department: v})}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{departmentOptions.map(d => <SelectItem key={d} value={d}>{d}</SelectItem>)}</SelectContent></Select></div>
+              {isCatholic && activeSocieties.length > 0 && (
+                <div className="space-y-3 rounded-xl border p-4">
+                  <div>
+                    <Label className="font-semibold">Catholic Societies (Optional)</Label>
+                    <p className="text-sm text-muted-foreground">Select all societies you belong to.</p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {activeSocieties.map((society) => (
+                      <label key={society} className="flex items-center gap-3 text-sm cursor-pointer">
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 accent-primary"
+                          checked={(formData.societies || []).includes(society)}
+                          onChange={(e) => setFormData((current: any) => ({
+                            ...current,
+                            societies: e.target.checked
+                              ? Array.from(new Set([...(current.societies || []), society]))
+                              : (current.societies || []).filter((name: string) => name !== society)
+                          }))}
+                        />
+                        <span>{society}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
             </CardContent>
             <CardFooter><Button type="submit" className="w-full bg-primary h-12 rounded-xl font-bold" disabled={isSubmitting}>{isSubmitting ? <Loader2 className="w-5 h-5 animate-spin mr-2" /> : <Heart className="w-5 h-5 mr-2" />} Join Congregation</Button></CardFooter>
           </form>
