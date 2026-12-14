@@ -7,8 +7,11 @@ export const metadata: Metadata = {
   title: 'Yebfa ChurchHub | Enterprise Church Management',
   description: 'A sophisticated multi-tenant SaaS platform for modern religious organizations.',
   icons: {
-    icon: '/favicon.svg',
-    shortcut: '/favicon.svg',
+    icon: [
+      { url: '/favicon.png', type: 'image/png', sizes: '96x96' },
+      { url: '/favicon.svg', type: 'image/svg+xml' },
+    ],
+    shortcut: '/favicon.png',
   },
 };
 
